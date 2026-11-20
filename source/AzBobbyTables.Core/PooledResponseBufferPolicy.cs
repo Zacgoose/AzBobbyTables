@@ -75,11 +75,12 @@ internal sealed class PooledResponseBufferPolicy : HttpPipelinePolicy
 /// </summary>
 /// <remarks>
 /// The pool is private because the shared pool releases large arrays on gen2 collections, which reads of large
-/// tables trigger constantly. It keeps at most 8 buffers per size up to 16 MB; larger responses are not pooled.
+/// tables trigger constantly. It keeps at most 4 buffers per size up to 4 MB, which is the largest page Azure
+/// Table storage returns; larger responses are not pooled.
 /// </remarks>
 internal sealed class PooledBufferStream : Stream
 {
-    private static readonly ArrayPool<byte> Pool = ArrayPool<byte>.Create(16 * 1024 * 1024, 8);
+    private static readonly ArrayPool<byte> Pool = ArrayPool<byte>.Create(4 * 1024 * 1024, 4);
     private byte[]? _buffer = Pool.Rent(81920);
     private int _length;
     private int _position;
@@ -174,9 +175,9 @@ internal sealed class PooledBufferStream : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (_buffer is { } buffer)
+        // Exchanged so that two disposals cannot return the same buffer twice and hand it to two readers.
+        if (Interlocked.Exchange(ref _buffer, null) is { } buffer)
         {
-            _buffer = null;
             Pool.Return(buffer);
         }
         base.Dispose(disposing);
