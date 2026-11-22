@@ -6,6 +6,7 @@ The format is based on and uses the types of changes according to [Keep a Change
 
 ### Fixed
 
+- `Add-AzDataTableLargeEntity` and `Update-AzDataTableLargeEntity` no longer fail with `PropertyValueTooLarge` on a string of more than roughly 66 million characters. The `SplitOverProps` manifest listed every chunk property by name, so it outgrew the 64 KiB property limit itself. When that list would be too large, each manifest entry now records only its chunk count (`{"OriginalHeader":"Data","SplitCount":2300}`) and the chunk names are implied. Smaller values keep the listed form, so existing readers are unaffected, and `Get-AzDataTableLargeEntity` reads both forms.
 - Every cmdlet that connects with a connection string no longer builds new table clients on each call. Building a client reflects over assembly attributes, which made it the main per-call cost for callers issuing many small requests. Clients are thread-safe, so one `TableServiceClient` and one `TableClient` are now reused per connection string, table name and `-MaxRetries` value.
 - `Get-AzDataTableLargeEntity` no longer concatenates a property that appears on more than one row of a split entity. That only happens when a split-unaware update, such as `Update-AzDataTableEntity`, merges a property onto the root row while an older copy remains on a part row; the root row's value is now returned, instead of both values joined (`'Completed'` + `'Planned'` read as `'CompletedPlanned'`).
 
