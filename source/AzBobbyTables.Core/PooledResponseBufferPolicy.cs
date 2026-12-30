@@ -12,42 +12,62 @@ namespace PipeHow.AzBobbyTables.Core;
 /// Reads the body of a successful GET into pooled memory, instead of the MemoryStream the pipeline would
 /// otherwise grow it into. The body is still read inside the retry loop, so a connection dropped mid-read
 /// is retried exactly as before; error responses are buffered as before.
+/// Also counts every attempt into <see cref="TableStatistics"/> when it is enabled, here rather than in a policy of
+/// its own so a request passes through no extra async step.
 /// </summary>
-internal sealed class PooledResponseBufferPolicy : HttpPipelinePolicy
+internal sealed class PooledResponseBufferPolicy(string? table) : HttpPipelinePolicy
 {
+    private readonly long[]? _counters = TableStatistics.For(table);
+
     public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
-        if (message.Request.Method != RequestMethod.Get)
+        long sent = _counters is null ? 0 : TableStatistics.RequestLength(message.Request);
+        try
         {
-            ProcessNext(message, pipeline);
-            return;
-        }
+            if (message.Request.Method != RequestMethod.Get)
+            {
+                ProcessNext(message, pipeline);
+                return;
+            }
 
-        message.BufferResponse = false;
-        ProcessNext(message, pipeline);
-        if (message.HasResponse && message.Response.ContentStream is { } network)
+            message.BufferResponse = false;
+            ProcessNext(message, pipeline);
+            if (message.HasResponse && message.Response.ContentStream is { } network)
+            {
+                message.Response.ContentStream = IsSuccess(message) ? PooledBufferStream.ReadFrom(network) : CopyToMemory(network);
+                network.Dispose();
+            }
+        }
+        finally
         {
-            message.Response.ContentStream = IsSuccess(message) ? PooledBufferStream.ReadFrom(network) : CopyToMemory(network);
-            network.Dispose();
+            if (_counters is not null) TableStatistics.Record(_counters, message, sent);
         }
     }
 
     public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
-        if (message.Request.Method != RequestMethod.Get)
+        long sent = _counters is null ? 0 : TableStatistics.RequestLength(message.Request);
+        try
         {
-            await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
-            return;
-        }
+            if (message.Request.Method != RequestMethod.Get)
+            {
+                await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
+                return;
+            }
 
-        message.BufferResponse = false;
-        await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
-        if (message.HasResponse && message.Response.ContentStream is { } network)
+            message.BufferResponse = false;
+            await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
+            if (message.HasResponse && message.Response.ContentStream is { } network)
+            {
+                message.Response.ContentStream = IsSuccess(message)
+                    ? await PooledBufferStream.ReadFromAsync(network, message.CancellationToken).ConfigureAwait(false)
+                    : await CopyToMemoryAsync(network, message.CancellationToken).ConfigureAwait(false);
+                network.Dispose();
+            }
+        }
+        finally
         {
-            message.Response.ContentStream = IsSuccess(message)
-                ? await PooledBufferStream.ReadFromAsync(network, message.CancellationToken).ConfigureAwait(false)
-                : await CopyToMemoryAsync(network, message.CancellationToken).ConfigureAwait(false);
-            network.Dispose();
+            if (_counters is not null) TableStatistics.Record(_counters, message, sent);
         }
     }
 
